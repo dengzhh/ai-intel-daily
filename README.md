@@ -205,17 +205,44 @@ python deploy_pages.py   # 2. 构建副本 → 同步到 gh-pages → commit + p
 https://<用户名>.github.io/ai-intel-daily/
 ```
 
+### 同时维护 WorkBuddy 在线站点
+
+线上另有一个 WorkBuddy 托管地址（需带 sharecode）：
+
+```
+https://ai-intel-daily-55439.app.workbuddy.host/?sharecode=SUEJFSGSPY
+```
+
+这个站点的**上传动作只能由人在 WorkBuddy 里点击完成**。agent 调用
+`workbuddy_sites_deploy` 时会被宿主机安全防护拦下，原话是「构成外部数据传输」，
+`decidedBy: ai`；这与参数、重试次数无关，重试也不会放行，所以不要在这上面耗时间。
+
+`deploy_workbuddy.py` 因此只做「把发布副本准备好」的部分：
+
+```bash
+python deploy_workbuddy.py   # 构建 ai-intel-public/ + 校验 + 打印发布清单
+```
+
+输出包含日期、新闻条数、GitHub 三档数量、历史归档天数、全部文件与体积、资源指纹。
+确认无误后，在 WorkBuddy 里对 `ai-intel/ai-intel-public/` 点一次发布，
+覆盖原链接（目录不变 → 同一个链接，历史分享地址继续有效）。
+
+**两个站点共用同一份 `ai-intel-public/`**，所以先跑 `deploy_pages.py` 再跑
+`deploy_workbuddy.py` 是安全的：后者只是重新构建一遍，内容一致、指纹不变。
+
 ## 四、定时运行
 
 每天 **09:30（北京时间）** 由 WorkBuddy 自动化任务
-「AI 情报站 · 每日 9:30 采集并发布到 GitHub Pages」依次执行两步：
+「AI 情报站 · 每日 9:30 采集、发布 GitHub Pages 并备好 WorkBuddy 发布副本」依次执行三步：
 
 ```bash
-python fetch_daily.py    # 1. 采集 → data/latest.json、data/daily/<日期>.json
-python deploy_pages.py   # 2. 构建副本 → gh-pages → push（GitHub Pages 自动上线）
+python fetch_daily.py       # 1. 采集 → data/latest.json、data/daily/<日期>.json
+python deploy_pages.py      # 2. 构建副本 → gh-pages → push（GitHub Pages 自动上线）
+python deploy_workbuddy.py  # 3. 构建 + 校验 + 打印清单（不上传，等人工点发布）
 ```
 
-该任务**不使用**站点托管发布工具（宿主机策略会拦截），只走 `git push`。
+第 2 步走 `git push`，可以无人值守；第 3 步只准备副本，**不会也不应该尝试上传**。
+该任务明确禁用站点托管发布工具。
 推送后 Pages 需要 30 秒到 1 分钟构建，不必立即抓取线上验证。
 
 判误要点：
