@@ -220,15 +220,41 @@ https://ai-intel-daily-55439.app.workbuddy.host/?sharecode=SUEJFSGSPY
 `deploy_workbuddy.py` 因此只做「把发布副本准备好」的部分：
 
 ```bash
-python deploy_workbuddy.py   # 构建 ai-intel-public/ + 校验 + 打印发布清单
+python deploy_workbuddy.py   # 构建 + 校验 + 打印发布清单 + 对比线上日期
 ```
 
-输出包含日期、新闻条数、GitHub 三档数量、历史归档天数、全部文件与体积、资源指纹。
-确认无误后，在 WorkBuddy 里对 `ai-intel/ai-intel-public/` 点一次发布，
-覆盖原链接（目录不变 → 同一个链接，历史分享地址继续有效）。
+输出包含日期、新闻条数、GitHub 三档数量、历史归档天数、全部文件与体积、资源指纹，
+最后还会抓一次线上 `latest.json` 对比日期，直接告诉你「线上已是今日」还是「待发布」。
+确认无误后，在 WorkBuddy 里对该目录点一次发布，覆盖原链接（目录不变 → 同一个链接，
+历史分享地址继续有效）。
 
-**两个站点共用同一份 `ai-intel-public/`**，所以先跑 `deploy_pages.py` 再跑
-`deploy_workbuddy.py` 是安全的：后者只是重新构建一遍，内容一致、指纹不变。
+### 两个发布目录不是同一个（2026-11-01 踩过的坑）
+
+| 目录 | 谁在用 |
+|---|---|
+| `ai-intel/ai-intel-public/` | **GitHub Pages**（`deploy_pages.py` 推送到 `gh-pages`） |
+| `自建网站/ai-intel-public/` | **WorkBuddy 站点**（部署历史里的 `absolutePath` 就是这一层） |
+
+WorkBuddy 的发布读取的是**外层**目录，`~/.workbuddy/cloudstudio-deploy-history/*.json`
+里的 `absolutePath` 写得明明白白。曾经 `deploy_workbuddy.py` 把内层刷成新数据，
+WorkBuddy 却读外层，于是出现「定时任务显示已更新、页面还是昨天」的怪现象 ——
+发布动作本身是成功的（`deploy SUCCESS` / release `AVAILABLE`），只是发上去的是旧内容。
+
+现在 `deploy_workbuddy.py` 用 `AI_INTEL_PUBLIC_DIR` 显式把 `publish_build.py` 的输出
+指到外层，并在 `[2/4] 校验产物` 里做 cross-check：副本日期必须等于 `data/latest.json`
+的日期，不等就报错退出。两个目录各自构建，都源自同一份 `data/latest.json`，不会串味。
+
+外层目录还保留着首次发布时带上去的 `h.yaml`、一张截图 png 和 `.wbapp_*.genie`，
+构建时不会被清掉（`publish_build.py` 只覆盖它自己产出的文件）。
+
+**判断「WorkBuddy 页面是不是最新」的正确方法**（不要在界面上看「已发布」就当成功了）：
+
+```bash
+curl -s "https://ai-intel-daily-55439.app.workbuddy.host/data/latest.json?sharecode=SUEJFSGSPY" | head -c 200
+```
+
+看返回里的 `date` 与 `generated_at_cst`。发布记录只说明「传了一次」，
+不说明「传的是哪天的数据」。
 
 ## 四、定时运行
 
@@ -237,8 +263,8 @@ python deploy_workbuddy.py   # 构建 ai-intel-public/ + 校验 + 打印发布�
 
 ```bash
 python fetch_daily.py       # 1. 采集 → data/latest.json、data/daily/<日期>.json
-python deploy_pages.py      # 2. 构建副本 → gh-pages → push（GitHub Pages 自动上线）
-python deploy_workbuddy.py  # 3. 构建 + 校验 + 打印清单（不上传，等人工点发布）
+python deploy_pages.py      # 2. 构建内层副本 → gh-pages → push（GitHub Pages 自动上线）
+python deploy_workbuddy.py  # 3. 构建外层副本 + 校验 + 对比线上（不上传，等人工点发布）
 ```
 
 第 2 步走 `git push`，可以无人值守；第 3 步只准备副本，**不会也不应该尝试上传**。
