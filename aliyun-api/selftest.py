@@ -44,6 +44,29 @@ threading.Thread(target=httpd.serve_forever, daemon=True).start()
 PASS, FAIL = [], []
 
 
+def call_raw(method, path, origin=None):
+    """返回原始头部列表 [(name, value), ...]，专门用于检测重复头。
+
+    call() 用字典压缩头部，重复的 Access-Control-Allow-Origin 会被静默覆盖，
+    测不出「nginx 和后端都发 ACAO」这类问题，所以这里单独保留完整列表。
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+    headers = {}
+    if origin:
+        headers["Origin"] = origin
+    conn.request(method, quote(path, safe="/?&=%:+.,~_-*@$;()!"), headers=headers)
+    res = conn.getresponse()
+    res.read()
+    pairs = res.getheaders()
+    conn.close()
+    return res.status, pairs
+
+
+def acao_count(pairs):
+    """数出响应里 Access-Control-Allow-Origin 出现了几次。"""
+    return [v for k, v in pairs if k.lower() == "access-control-allow-origin"]
+
+
 def call(method, path, body=None, origin=None, token=None, raw=None):
     """发起一次请求。
 
@@ -100,6 +123,22 @@ def main() -> int:
           s2 == 403 and not h2.get("access-control-allow-origin"), (s2, h2))
     s3, h3, _ = call("OPTIONS", "/api/register", origin="https://evil.example.com")
     check("预检：环境变量追加的 Origin 生效", s3 == 204, (s3, h3))
+
+    # --- CORS 头不能重复（nginx 若也 add_header，浏览器会拒绝整个响应） ---
+    s4, pairs = call_raw("OPTIONS", "/api/register", ORIGIN)
+    check("预检：ACAO 恰好 1 个（与 nginx 不叠加）",
+          s4 == 204 and acao_count(pairs) == [ORIGIN], (s4, acao_count(pairs)))
+    s5, pairs = call_raw("GET", "/api/health", ORIGIN)
+    check("业务响应：ACAO 恰好 1 个（无重复头）",
+          s5 == 200 and acao_count(pairs) == [ORIGIN], (s5, acao_count(pairs)))
+    # 注意：evil.example.com 在第 31 行被环境变量追加进白名单，这里不能用它，
+    # 否则测的是「白名单内」而非「白名单外」。改用确实不在白名单的域名。
+    s6, pairs = call_raw("GET", "/api/health", "https://not-allowed.example")
+    check("业务响应：非白名单不发 ACAO",
+          s6 == 200 and acao_count(pairs) == [], (s6, acao_count(pairs)))
+    s7, pairs = call_raw("GET", "/api/health", ORIGIN + ".evil.com")
+    check("后缀伪装域名不被放行（精确匹配）",
+          s7 == 200 and acao_count(pairs) == [], (s7, acao_count(pairs)))
 
     # --- 注册 ---
     s, _, d = call("POST", "/api/register", {"username": "朝华", "password": "correct-horse-9"}, ORIGIN)

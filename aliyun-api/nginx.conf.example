@@ -29,34 +29,23 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_ciphers         HIGH:!aNULL:!MD5;
 
-    # ---- CORS 白名单 ----
-    # 只放行 WorkBuddy 站点与 GitHub Pages 两个来源。
-    # 注意：sharecode 只保护 WorkBuddy 网关，不保护这里；鉴权由后端 token 负责。
-    # 用 map 而非 if 嵌套，避免 nginx if 的坑。
-    set $cors_origin "";
-    if ($http_origin = "https://ai-intel-daily-55439.app.workbuddy.host") {
-        set $cors_origin "https://ai-intel-daily-55439.app.workbuddy.host";
-    }
-    if ($http_origin = "https://dengzhh.github.io") {
-        set $cors_origin "https://dengzhh.github.io";
-    }
+    # ---- CORS：完全交给后端 server.py，nginx 一个 CORS 头都不产生 ----
+    # 后端 do_OPTIONS() 处理预检（白名单内 204 + 全套 CORS 头，非白名单 403 且无头），
+    # _cors() 给每个业务响应加白名单内的 ACAO。nginx 若再 add_header 同名头，
+    # proxy_pass 会原样透传，响应里就出现两个 Access-Control-Allow-Origin，
+    # 浏览器按 CORS 规范直接拒绝整个响应
+    # （"header contains multiple values ... but only one is allowed"）。
+    #
+    # 好处：白名单只有后端一处（DEFAULT_ORIGINS / AI_INTEL_ALLOWED_ORIGINS），
+    # 新增访问来源只改后端，不会出现「预检过了、业务请求却被后端判为非白名单」的错位。
+    # 注意：proxy_pass 默认透传请求头，浏览器发的 Origin 会原样到后端，无需额外配置。
 
-    # 预检：直接 204 返回，不打到后端
     location / {
-        if ($request_method = OPTIONS) {
-            add_header Access-Control-Allow-Origin      $cors_origin always;
-            add_header Access-Control-Allow-Methods     "GET, POST, DELETE, OPTIONS" always;
-            add_header Access-Control-Allow-Headers     "Content-Type, Authorization" always;
-            add_header Access-Control-Max-Age          "600" always;
-            add_header Vary                            "Origin" always;
-            add_header Content-Length                  "0" always;
-            return 204;
-        }
-
-        # 非白名单 Origin 时 $cors_origin 为空，add_header 空值不会输出该头，
-        # 浏览器会自行拦截跨域响应；后端 server.py 也会再做一次白名单校验。
-        add_header Access-Control-Allow-Origin $cors_origin always;
-        add_header Vary "Origin" always;
+        # 安全头：只加后端没发的那几项。
+        # ⚠️ 别在这里加 X-Content-Type-Options —— server.py 的 _send() 已经发了，
+        #    再加一份就是重复头（与下面 CORS 的坑同一性质）。
+        add_header Referrer-Policy           no-referrer always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
 
         proxy_pass       http://127.0.0.1:8080;
         proxy_set_header Host              $host;

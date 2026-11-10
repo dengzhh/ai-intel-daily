@@ -362,10 +362,10 @@ WorkBuddy 在线站点是纯静态托管（`python3 -m http.server`，固定 300
    └─ fetch https://api.你的域名/api/...   ← 浏览器直连，先发 OPTIONS 预检
           │
           ▼
-      nginx :443   TLS 终止 + CORS 白名单 + OPTIONS 204
+      nginx :443   TLS 终止 + 反代（不产生任何 CORS 头）
           │  proxy_pass http://127.0.0.1:8080
           ▼
-      server.py    HMAC token / PBKDF2 密码 / SQLite / 滑动窗口限流
+      server.py    预检 204 / CORS 白名单 / HMAC token / PBKDF2 密码 / SQLite / 限流
           │        只监听 127.0.0.1，不直接暴露公网
           ▼
       data.db（单文件）
@@ -390,7 +390,8 @@ WorkBuddy 在线站点是纯静态托管（`python3 -m http.server`，固定 300
 2. 浏览器控制台执行 `localStorage.setItem('aiIntelApiBase','https://api.你的域名')`，刷新即生效（临时调试，无需重新发布）
 3. 在 `index.html` 引入 `api-client.js` **之前**设置 `window.AI_INTEL_API_BASE = 'https://...'`
 
-地址要求：`https` 开头、不带尾斜杠、证书有效、域名已备案、nginx 的 CORS 白名单包含本页 Origin。
+地址要求：`https` 开头、不带尾斜杠、证书有效、域名已备案；
+**且本页 Origin 必须在后端白名单里**（`server.py` 的 `DEFAULT_ORIGINS` 或 `AI_INTEL_ALLOWED_ORIGINS`）。
 页面是 HTTPS 而 API 是 HTTP 时，浏览器会按 Mixed Content 直接拦掉。
 
 > `api-client.js` 已加入 `publish_build.py` 的 `STATIC_FILES` 与 `VERSIONED_ASSETS`，
@@ -404,7 +405,7 @@ WorkBuddy 在线站点是纯静态托管（`python3 -m http.server`，固定 300
 |---|---|
 | `aliyun-api/server.py` | 零第三方依赖 API 服务，只监听 `127.0.0.1:8080` |
 | `aliyun-api/selftest.py` | 本地自测，单进程起服务、跑完自动退出、用临时库 |
-| `aliyun-api/nginx.conf.example` | TLS 终止、CORS 白名单、OPTIONS 204、反代 |
+| `aliyun-api/nginx.conf.example` | TLS 终止、反代、安全头（**不含任何 CORS 头**） |
 | `aliyun-api/ai-intel-api.service` | systemd 单元，专用低权限用户托管 |
 | `api-client.js` | 前端调用层，注入账户弹窗 / 收藏星标 / 查询框 |
 
@@ -418,16 +419,22 @@ WorkBuddy 在线站点是纯静态托管（`python3 -m http.server`，固定 300
 cd aliyun-api && python selftest.py
 ```
 
-覆盖 **33 项**：CORS 白名单与越权 Origin、注册重复/弱密码/非法用户名/非 JSON 请求体、
+覆盖 **37 项**：CORS 白名单与越权 Origin、**ACAO 不重复**（防 nginx 叠加）、后缀伪装域名、
+注册重复/弱密码/非法用户名/非 JSON 请求体、
 登录防枚举、伪造 token、收藏增删改查、中文关键词、SQL 注入串当普通关键词、
 读隔离与越权删除、限流（前 10 次 401、第 11 次起 429）、错误不泄露堆栈。
-当前结果 **33 通过 / 0 失败**；服务不常驻、不开窗口，临时库退出时清理。
+当前结果 **37 通过 / 0 失败**；服务不常驻、不开窗口，临时库退出时清理。
+
+> `call()` 用字典压缩响应头，重复的 `Access-Control-Allow-Origin` 会被静默覆盖，
+> 测不出「nginx 和后端都发 ACAO」。因此另有 `call_raw()` 保留完整头部列表，
+> 并已反向验证：人为注入一份重复 ACAO 时该断言确实失败。
 
 ### 部署到阿里云 ECS（待域名信息齐备后执行）
 
 1. 域名解析到 ECS 公网 IP；**大陆地域需完成 ICP 备案**，否则 80/443 会被拦
 2. 安全组放行 443；用 certbot 或阿里云免费证书签好 HTTPS
-3. `nginx.conf.example` → `/etc/nginx/conf.d/`，改 `server_name`、证书路径、CORS 白名单里的页面 Origin
+3. `nginx.conf.example` → `/etc/nginx/conf.d/`，改 `server_name` 与证书路径；
+   **不要在里面加任何 `Access-Control-*` 头**，CORS 全权由 `server.py` 负责（见下节）
 4. `server.py` → `/opt/ai-intel-api/`；`ai-intel-api.service` → `/etc/systemd/system/`
 5. `/etc/ai-intel-api.env` 写 `AI_INTEL_SECRET=<随机 32 字节 hex>`（**泄露等于所有人可伪造身份**）
 6. 前端填 `API_BASE=https://api.你的域名`，重新构建并发布
@@ -435,6 +442,20 @@ cd aliyun-api && python selftest.py
 主要环境变量：`AI_INTEL_SECRET`（必填）、`AI_INTEL_DB`（默认 `data.db`）、
 `AI_INTEL_HOST`（默认 `127.0.0.1`）、`AI_INTEL_PORT`（默认 `8080`）、
 `AI_INTEL_ALLOWED_ORIGINS`（逗号分隔追加白名单）、`AI_INTEL_TOKEN_TTL`（默认 7 天）。
+
+### CORS 只有一个出处：后端
+
+这是最容易踩、且一踩就整个接口不通的地方。
+
+后端的 `do_OPTIONS()` 处理预检：白名单内返回 `204` + 全套 CORS 头，非白名单返回 `403` 且不给任何 CORS 头；
+`_cors()` 会给每个业务响应加白名单内的 `Access-Control-Allow-Origin`。
+`proxy_pass` 默认原样透传后端响应头，**因此 nginx 一旦也 `add_header Access-Control-Allow-Origin`，
+响应里就会有两个同名头，浏览器按 CORS 规范直接拒绝整个响应**
+（`header contains multiple values ... but only one is allowed`），表现为「接口 curl 正常、页面调不通」。
+
+所以：**nginx 只做 TLS 终止和反代，不产生任何 CORS 头**，白名单只维护在
+`server.py` 的 `DEFAULT_ORIGINS` / `AI_INTEL_ALLOWED_ORIGINS` 一处。
+新增访问来源只改后端并重启服务，`/api/health` 的 `origins` 字段可直接回读当前生效白名单。
 
 ### 安全边界（由后端自己负责）
 
