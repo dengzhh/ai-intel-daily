@@ -1,0 +1,60 @@
+# AI 情报站 API · systemd 单元
+#
+# 部署：
+#   sudo useradd -r -s /usr/sbin/nologin aiintel        # 专用低权限用户
+#   sudo mkdir -p /opt/ai-intel-api && sudo chown aiintel:aiintel /opt/ai-intel-api
+#   scp server.py aiintel@<ECS_IP>:/opt/ai-intel-api/
+#   sudo cp ai-intel-api.service /etc/systemd/system/
+#   sudo vi /etc/ai-intel-api.env                       # 写入下面 Environment 里的密钥
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ai-intel-api
+#   sudo systemctl status ai-intel-api
+#   curl -i https://api.example.com/api/health
+#
+# 生成密钥：
+#   python3 -c 'import secrets; print(secrets.token_hex(32))'
+
+[Unit]
+Description=AI Intel Daily API backend
+Documentation=file:///opt/ai-intel-api/server.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aiintel
+Group=aiintel
+WorkingDirectory=/opt/ai-intel-api
+
+# 密钥不要写进单元文件（会被 systemctl cat 看到），改用 EnvironmentFile
+# /etc/ai-intel-api.env 内容示例：
+#   AI_INTEL_SECRET=<64 位随机 hex>
+#   AI_INTEL_DB=/opt/ai-intel-api/data.db
+#   AI_INTEL_ALLOWED_ORIGINS=https://your-custom-origin.example.com
+EnvironmentFile=/etc/ai-intel-api.env
+Environment=AI_INTEL_HOST=127.0.0.1
+Environment=AI_INTEL_PORT=8080
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/usr/bin/python3 /opt/ai-intel-api/server.py --port 8080
+Restart=always
+RestartSec=3
+
+# ---- 加固 ----
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# 只放行工作目录的写权限（SQLite 需要）
+ReadWritePaths=/opt/ai-intel-api
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+# 日志交给 journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-intel-api
+
+[Install]
+WantedBy=multi-user.target

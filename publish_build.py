@@ -33,7 +33,7 @@ PUBLIC_DIR = Path(
     os.environ.get("AI_INTEL_PUBLIC_DIR") or (ROOT / "ai-intel-public")
 ).resolve()
 
-STATIC_FILES = ("index.html", "styles.css", "app.js")
+STATIC_FILES = ("index.html", "styles.css", "app.js", "api-client.js")
 
 # 只保留前端渲染真正需要的字段，避免把评分内部字段一并公开
 KEEP_TOP_LEVEL = ("date", "generated_at_cst", "news", "news_stats", "news_sources", "github", "github_meta")
@@ -54,7 +54,7 @@ PERIODS = ("daily", "three_day", "weekly", "monthly")
 
 # 需要加内容指纹的静态资源：站点未返回 Cache-Control/ETag，
 # 浏览器只能用启发式缓存，改了 CSS 用户端仍是旧版（历史视图切「开源项目」曾因此显示旧布局）
-VERSIONED_ASSETS = ("styles.css", "app.js")
+VERSIONED_ASSETS = ("styles.css", "app.js", "api-client.js")
 
 
 def stamp_asset_versions() -> None:

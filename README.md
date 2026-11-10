@@ -9,7 +9,7 @@
 # 采集当天数据（生成 data/latest.json、data/latest.js、data/daily/<日期>.json）
 python fetch_daily.py
 
-# 生成线上发布副本（输出到 ../ai-intel-public/）
+# 生成线上发布副本（默认 ./ai-intel-public/，可用 AI_INTEL_PUBLIC_DIR 覆盖）
 python publish_build.py
 
 # 本地预览
@@ -65,6 +65,13 @@ ai-intel/
 ├── fetch_daily.py       采集入口
 ├── publish_build.py     生成静态发布副本（输出到 ./ai-intel-public/）
 ├── deploy_pages.py      构建 + 推送 gh-pages（调用 publish_build.py）
+├── deploy_workbuddy.py  构建外层 WorkBuddy 发布副本 + 校验（不上传）
+├── api-client.js        可选：阿里云 API 前端调用层（默认关闭）
+├── aliyun-api/          可选：零依赖「注册/登录/查询/收藏」API 后端
+│   ├── server.py             HTTP 服务：HMAC token + PBKDF2 + SQLite + CORS 白名单
+│   ├── selftest.py           本地自测（单进程起服务，跑完自动退出）
+│   ├── nginx.conf.example    TLS 终止 + CORS + 反代示例
+│   └── ai-intel-api.service  systemd 单元示例
 ├── lib/
 │   ├── http.py          HTTP 层：gzip 解压、重试、并发抓取（保序返回）
 │   ├── feeds.py         RSS 2.0 / Atom 解析（标准库实现，无第三方依赖）
@@ -77,10 +84,10 @@ ai-intel/
 │   ├── latest.js        同上，JS 版（file:// 兜底）
 │   ├── daily/           历史日报，保留最近 365 天
 │   └── snapshots/       每日星数快照，用于计算真实增量
-├── index.html / styles.css / app.js
+├── index.html / styles.css / app.js / api-client.js
 │
 ├── ai-intel-public/     ← 发布用纯静态副本（gitignore，不进 main）
-│   ├── index.html / styles.css / app.js
+│   ├── index.html / styles.css / app.js / api-client.js
 │   └── data/
 │       ├── latest.json + latest.js
 │       └── history/      历史归档（日历数据）
@@ -225,8 +232,20 @@ python deploy_workbuddy.py   # 构建 + 校验 + 打印发布清单 + 对比线�
 
 输出包含日期、新闻条数、GitHub 三档数量、历史归档天数、全部文件与体积、资源指纹，
 最后还会抓一次线上 `latest.json` 对比日期，直接告诉你「线上已是今日」还是「待发布」。
-确认无误后，在 WorkBuddy 里对该目录点一次发布，覆盖原链接（目录不变 → 同一个链接，
-历史分享地址继续有效）。
+确认无误后，在 WorkBuddy 里对**下面这个确切目录**执行发布（覆盖原链接；目录不变 →
+同一个链接，历史分享地址继续有效）：
+
+```
+C:\Users\Dengzhaohua\WorkBuddy\自建网站\ai-intel-public
+```
+
+具体入口二选一：
+
+1. **应用面板**：找到应用「AI 情报站」，appId 为 `wbapp_pGRtrkQMFlYzCsmHu9WfoG`
+   （对应目录下的 `.wbapp_pGRtrkQMFlYzCsmHu9WfoG.genie`），在该应用卡上选「发布 / 更新」；
+2. **项目卡**：定位到 `自建网站/ai-intel-public` 这个目录，用它上面的发布按钮。
+
+注意别选成内层 `ai-intel/ai-intel-public` —— 那是给 GitHub Pages 用的，两者不是同一个目录。
 
 ### 两个发布目录不是同一个（2026-11-01 踩过的坑）
 
@@ -283,7 +302,8 @@ python deploy_workbuddy.py  # 3. 构建外层副本 + 校验 + 对比线上（�
 浏览器对这种响应走启发式缓存，会在一段时间内直接使用本地副本、连条件请求都不发，
 于是「样式改了、线上文件也换了，用户看到的却还是旧样子」。
 因此 `publish_build.py` 在拷贝静态文件后会调用 `stamp_asset_versions()`，
-把发布副本 `index.html` 里的引用改写成 `styles.css?v=<md5前8位>`、`app.js?v=<md5前8位>`：
+把发布副本 `index.html` 里的引用改写成 `styles.css?v=<md5前8位>`、`app.js?v=<md5前8位>`、
+`api-client.js?v=<md5前8位>`：
 内容一变 URL 就变，必然重新拉取；内容不变则哈希不变，缓存照常有效。
 该函数幂等，重复执行结果一致。**改样式/脚本后必须跑一次 `deploy_pages.py`**，
 直接改产物目录不会带指纹、也不会推送。
@@ -316,3 +336,116 @@ schtasks /create /tn "AI情报站每日采集" /tr "python C:\路径\ai-intel\de
 - **保序并发**：`fetch_many()` 返回结果顺序与请求顺序严格一致，
   调用方才能按索引把结果对应回源配置（这一条踩过坑：乱序返回会导致源与条目错配）。
 - **失败降级**：任一数据源不可达时只跳过该源；GitHub Trending 全部失败时页面仍正常渲染。
+
+## 六、可选：注册 / 登录 / 查询 / 收藏（自有阿里云 API 后端）
+
+### 为什么必须单独放一个后端
+
+WorkBuddy 在线站点是纯静态托管（`python3 -m http.server`，固定 3000 端口、单副本），实测能力边界：
+
+| 能力 | 结果 |
+|---|---|
+| `GET` 静态 JSON | ✅ 可读，但无 `Access-Control-*`，第三方页面 JS 跨域读会被浏览器拦 |
+| `POST` / `PUT` / `DELETE` / `OPTIONS` | ❌ 501 / 预检不可用 —— 无法注册、写库、跨域 |
+| 自定义域名 / CNAME | ❌ 网关按 `{port}-{rid}` 校验 Host，改 Host 返回 `400 invalid host subdomain` |
+| `?sharecode=` | 只保护 WorkBuddy 自己的网关，**不保护**浏览器直连的外部 API |
+| 官方云服务 `/.cloud/**` | 数据面存在但当前应用 `activated=false` / `never_enabled`，且强制精确 Origin 匹配 |
+
+所以「注册 + 查询」这类需要写库的接口必须独立部署。本方案选 **B**：
+**WorkBuddy 页面继续做前端，浏览器直连自己阿里云 ECS 上的 HTTPS API**。
+请求不经过 WorkBuddy 静态服务器，因此完全不受它 501 的限制。
+
+```
+浏览器 (https://ai-intel-daily-55439.app.workbuddy.host/?sharecode=...)
+   │  页面照常读同源 data/latest.json（静态、只读，不变）
+   │
+   └─ fetch https://api.你的域名/api/...   ← 浏览器直连，先发 OPTIONS 预检
+          │
+          ▼
+      nginx :443   TLS 终止 + CORS 白名单 + OPTIONS 204
+          │  proxy_pass http://127.0.0.1:8080
+          ▼
+      server.py    HMAC token / PBKDF2 密码 / SQLite / 滑动窗口限流
+          │        只监听 127.0.0.1，不直接暴露公网
+          ▼
+      data.db（单文件）
+```
+
+### 默认关闭，不影响现有站点
+
+`api-client.js` 的 `CONFIG.API_BASE` 留空时，脚本算完地址就 `return`：
+不注入 DOM、不发任何请求、不挂全局变量。用 Node 运行时桩实测两态：
+
+```
+未配置 → {"createElement/appendChild":0, "fetch":0, "AIIntelAPI":"undefined"}
+已配置 → {"createElement/appendChild":8, "fetch":0, "AIIntelAPI":"object"}
+```
+
+**当前状态：`API_BASE` 为空，账户功能未启用，线上没有任何注册/查询入口。**
+填地址并重新构建发布后，才会出现右上角「登录 / 注册」按钮和新闻卡片上的收藏星标。
+
+三种配置方式（优先级从高到低）：
+
+1. 改 `api-client.js` 顶部 `CONFIG.API_BASE`，再跑 `deploy_pages.py` / `deploy_workbuddy.py`（正式做法）
+2. 浏览器控制台执行 `localStorage.setItem('aiIntelApiBase','https://api.你的域名')`，刷新即生效（临时调试，无需重新发布）
+3. 在 `index.html` 引入 `api-client.js` **之前**设置 `window.AI_INTEL_API_BASE = 'https://...'`
+
+地址要求：`https` 开头、不带尾斜杠、证书有效、域名已备案、nginx 的 CORS 白名单包含本页 Origin。
+页面是 HTTPS 而 API 是 HTTP 时，浏览器会按 Mixed Content 直接拦掉。
+
+> `api-client.js` 已加入 `publish_build.py` 的 `STATIC_FILES` 与 `VERSIONED_ASSETS`，
+> 两条发布链路都会带上它并打 `?v=<md5前8位>` 指纹；内容一改 URL 就变，不必担心启发式缓存。
+> 前端用 `MutationObserver` 监听 `app.js` 动态重建的 `.news-card`，**不改 `app.js` 一行代码**，
+> 依赖的类名（`.news-card` / `.card-top` / `.source-chip` / `.news-title a`）已核对存在。
+
+### 文件清单与接口
+
+| 文件 | 作用 |
+|---|---|
+| `aliyun-api/server.py` | 零第三方依赖 API 服务，只监听 `127.0.0.1:8080` |
+| `aliyun-api/selftest.py` | 本地自测，单进程起服务、跑完自动退出、用临时库 |
+| `aliyun-api/nginx.conf.example` | TLS 终止、CORS 白名单、OPTIONS 204、反代 |
+| `aliyun-api/ai-intel-api.service` | systemd 单元，专用低权限用户托管 |
+| `api-client.js` | 前端调用层，注入账户弹窗 / 收藏星标 / 查询框 |
+
+接口：`GET /api/health`、`POST /api/register`、`POST /api/login`、`GET /api/me`、
+`GET|POST|DELETE /api/bookmarks`、`GET /api/query?q=<关键词>&date=<YYYY-MM-DD>`。
+`/api/query` 目前检索的是**登录用户自己的收藏**，属于「查询信息」的最小可用实现。
+
+### 本地自测
+
+```bash
+cd aliyun-api && python selftest.py
+```
+
+覆盖 **33 项**：CORS 白名单与越权 Origin、注册重复/弱密码/非法用户名/非 JSON 请求体、
+登录防枚举、伪造 token、收藏增删改查、中文关键词、SQL 注入串当普通关键词、
+读隔离与越权删除、限流（前 10 次 401、第 11 次起 429）、错误不泄露堆栈。
+当前结果 **33 通过 / 0 失败**；服务不常驻、不开窗口，临时库退出时清理。
+
+### 部署到阿里云 ECS（待域名信息齐备后执行）
+
+1. 域名解析到 ECS 公网 IP；**大陆地域需完成 ICP 备案**，否则 80/443 会被拦
+2. 安全组放行 443；用 certbot 或阿里云免费证书签好 HTTPS
+3. `nginx.conf.example` → `/etc/nginx/conf.d/`，改 `server_name`、证书路径、CORS 白名单里的页面 Origin
+4. `server.py` → `/opt/ai-intel-api/`；`ai-intel-api.service` → `/etc/systemd/system/`
+5. `/etc/ai-intel-api.env` 写 `AI_INTEL_SECRET=<随机 32 字节 hex>`（**泄露等于所有人可伪造身份**）
+6. 前端填 `API_BASE=https://api.你的域名`，重新构建并发布
+
+主要环境变量：`AI_INTEL_SECRET`（必填）、`AI_INTEL_DB`（默认 `data.db`）、
+`AI_INTEL_HOST`（默认 `127.0.0.1`）、`AI_INTEL_PORT`（默认 `8080`）、
+`AI_INTEL_ALLOWED_ORIGINS`（逗号分隔追加白名单）、`AI_INTEL_TOKEN_TTL`（默认 7 天）。
+
+### 安全边界（由后端自己负责）
+
+`?sharecode=` 保护不到浏览器直连的阿里云 API，因此服务端自行实现：
+HMAC-SHA256 签名 token（带过期时间）、PBKDF2-HMAC-SHA256 + 每用户独立 salt、
+SQLite 全参数化查询、注册/登录按 IP 滑动窗口限流、严格 Origin 白名单、
+16 KB 请求体上限、错误只回 JSON 不回堆栈。
+`DEFAULT_ORIGINS` 内置 WorkBuddy 站点与 `https://dengzhh.github.io`。
+
+### 上线状态与待补信息
+
+- ✅ 已完成：后端、前端调用层、nginx/systemd 示例、33 项自测、发布构建接入、文档
+- ⬜ 未执行：填 `API_BASE`、部署到 ECS、正式发布上线 —— **当前没有任何线上账户功能**
+- 需要你提供：`api.你的域名` 或公网 IP、ECS 地域（判断是否要备案）、443 是否已通、是否已有证书
